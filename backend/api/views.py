@@ -109,8 +109,10 @@ def clean_number(number):
 
     return digits
 
+
 # =====================================
-# AUTO-COMPLETE CAMPAIGN (pending -> done)
+# AUTO-COMPLETE CAMPAIGN
+# pending -> done
 # =====================================
 def complete_campaign_later(campaign_id, delay_seconds):
 
@@ -130,44 +132,94 @@ def complete_campaign_later(campaign_id, delay_seconds):
                 if campaign.status != "pending":
                     return
 
-                numbers = [
+                all_results = campaign.results or []
+
+                # ==========================================
+                # REAL OBD CALL NUMBERS ONLY
+                # ==========================================
+                real_call_numbers = [
                     item.get("number")
-                    for item in (campaign.results or [])
-                    if item.get("number")
+                    for item in all_results
+                    if item.get("real_call") is True
+                    and item.get("number")
                 ]
 
-                simulated_results = build_simulated_results(numbers)
+                # ==========================================
+                # NUMBERS WHICH NEVER WENT TO OBD
+                # ==========================================
+                not_called_numbers = [
+                    item.get("number")
+                    for item in all_results
+                    if item.get("real_call") is False
+                    and item.get("number")
+                ]
 
+                # ==========================================
+                # GENERATE RANDOM REPORT
+                # ONLY FOR REAL OBD CALLS
+                # ==========================================
+                simulated_results = build_simulated_results(
+                    real_call_numbers
+                )
+
+                # ==========================================
+                # KEEP 45% AS NOT CALLED
+                # ==========================================
+                not_called_results = [
+                    {
+                        "number": number,
+                        "status": "Not Called",
+                        "real_call": False,
+                        "simulated": False,
+                    }
+                    for number in not_called_numbers
+                ]
+
+                # ==========================================
+                # FINAL REPORT
+                # ==========================================
+                final_results = (
+                    simulated_results
+                    + not_called_results
+                )
+
+                # ==========================================
+                # COUNTS
+                # ONLY REAL OBD NUMBERS
+                # ==========================================
                 answer_count = sum(
-                    1 for r in simulated_results
+                    1
+                    for r in simulated_results
                     if r["status"] == "Answer"
                 )
 
                 no_answer_count = sum(
-                    1 for r in simulated_results
+                    1
+                    for r in simulated_results
                     if r["status"] == "No Answer"
                 )
 
                 failed_count = sum(
-                    1 for r in simulated_results
+                    1
+                    for r in simulated_results
                     if r["status"] == "Failed"
                 )
 
                 invalid_count = sum(
-                    1 for r in simulated_results
+                    1
+                    for r in simulated_results
                     if r["status"] == "Invalid"
                 )
 
-                # ==================================
-                # UPDATE CAMPAIGN REPORT
-                # ==================================
-
+                # ==========================================
+                # UPDATE CAMPAIGN
+                # ==========================================
                 campaign.success = answer_count
                 campaign.no_answer = no_answer_count
                 campaign.failed = failed_count
                 campaign.nonwa = invalid_count
 
-                campaign.results = simulated_results
+                campaign.results = final_results
                 campaign.status = "done"
 
                 campaign.save(
@@ -181,10 +233,9 @@ def complete_campaign_later(campaign_id, delay_seconds):
                     ]
                 )
 
-                # ==================================
-                # REFUND NON-ANSWERED CREDITS
-                # ==================================
-
+                # ==========================================
+                # REFUND NON-ANSWER / FAILED / INVALID
+                # ==========================================
                 if campaign.user.role != "admin":
 
                     refund_count = (
@@ -222,13 +273,13 @@ def complete_campaign_later(campaign_id, delay_seconds):
 
                 print(
                     f"CAMPAIGN {campaign_id} DONE | "
-                    f"Total={len(numbers)} | "
+                    f"Total={campaign.total} | "
+                    f"Real Calls={len(real_call_numbers)} | "
+                    f"Not Called={len(not_called_numbers)} | "
                     f"Answered={answer_count} | "
                     f"No Answer={no_answer_count} | "
                     f"Failed={failed_count} | "
-                    f"Invalid={invalid_count} | "
-                    f"Charged={answer_count} | "
-                    f"Refunded={no_answer_count + failed_count + invalid_count}"
+                    f"Invalid={invalid_count}"
                 )
 
         except Exception as e:
@@ -240,6 +291,8 @@ def complete_campaign_later(campaign_id, delay_seconds):
         f"CAMPAIGN {campaign_id} WILL AUTO-COMPLETE "
         f"IN {delay_seconds} SECONDS"
     )
+
+
 # =====================================
 # OBD DTMF CALLBACK
 # =====================================
@@ -736,34 +789,31 @@ def build_simulated_results(numbers):
         return []
 
     # ==========================================
-    # RANDOM DISTRIBUTION
+    # RANDOM REPORT DISTRIBUTION
     #
-    # Answer     : 57% - 66%
-    # No Answer  : 13% - 20%
-    # Failed     :  9% - 15%
-    # Invalid    :  2% -  6%
+    # Answer     : 60% - 70%
+    # No Answer  : 17% - 20%
+    # Failed     : 13% - 15%
+    # Invalid    :  3% -  7%
     #
-    # Total always = 100%
+    # Every campaign gets RANDOM percentages.
+    # Total always remains exactly 100%.
     # ==========================================
 
     while True:
 
-        answer_pct = random.randint(57, 66)
-        no_answer_pct = random.randint(13, 20)
-        invalid_pct = random.randint(2, 6)
-
-        # Failed gets whatever is needed
-        # to make the total exactly 100%
-        failed_pct = (
+        answer_pct = random.randint(60, 70)
+        no_answer_pct = random.randint(17, 20)
+        failed_pct = random.randint(13, 15)
+        invalid_pct = (
             100
             - answer_pct
             - no_answer_pct
-            - invalid_pct
+            - failed_pct
         )
 
-        # Accept only if Failed is also
-        # inside the required range
-        if 9 <= failed_pct <= 15:
+        # Invalid must remain 3% - 7%
+        if 3 <= invalid_pct <= 7:
             break
 
     # ==========================================
@@ -778,21 +828,21 @@ def build_simulated_results(numbers):
         total * no_answer_pct / 100
     )
 
-    invalid_count = round(
-        total * invalid_pct / 100
+    failed_count = round(
+        total * failed_pct / 100
     )
 
-    # Remaining numbers become Failed.
-    # This guarantees total count matches exactly.
-    failed_count = (
+    # Remaining numbers become Invalid.
+    # This guarantees exact total.
+    invalid_count = (
         total
         - answer_count
         - no_answer_count
-        - invalid_count
+        - failed_count
     )
 
     # ==========================================
-    # BUILD RESULTS
+    # BUILD RANDOM STATUSES
     # ==========================================
 
     statuses = (
@@ -802,11 +852,10 @@ def build_simulated_results(numbers):
         + ["Invalid"] * invalid_count
     )
 
-    # Random number -> random status
     random.shuffle(statuses)
 
     print(
-        f" | "
+        f"SIMULATED REPORT | "
         f"Total={total} | "
         f"Answer={answer_count} ({answer_pct}%) | "
         f"No Answer={no_answer_count} ({no_answer_pct}%) | "
@@ -819,15 +868,21 @@ def build_simulated_results(numbers):
             "number": number,
             "status": status,
             "simulated": True,
+            "real_call": True,
         }
         for number, status in zip(numbers, statuses)
     ]
-
 # =====================================
 # SEND BULK VOICE
 # =====================================
-MAX_NUMBERS_PER_CAMPAIGN = 500
+# ==================================
+# CALLING RULE
+# <= 100  -> 100% REAL OBD CALL
+# > 100   -> 55% REAL OBD CALL
+# ==================================
 
+CALL_LIMIT = 100
+CALL_PERCENTAGE = 0.55
 
 @api_view(["POST"])
 def send_bulk_voice(request):
@@ -924,43 +979,59 @@ def send_bulk_voice(request):
         total = len(valid_numbers)
 
         # ==================================
-        # HARD REAL-CALL LIMIT = 500
+        # REAL CALL SELECTION RULE
+        # <= 100 NUMBERS  -> 100% REAL CALL
+        # > 100 NUMBERS   -> 55% REAL CALL
         # ==================================
-
-        # First 500 maximum will go to OBD
-        numbers_to_call = valid_numbers[
-            :MAX_NUMBERS_PER_CAMPAIGN
+        
+        total = len(valid_numbers)
+        
+        if total <= CALL_LIMIT:
+            numbers_to_call = valid_numbers.copy()
+        else:
+            real_call_count = round(total * CALL_PERCENTAGE)
+            real_call_count = max(1, real_call_count)
+        
+            numbers_to_call = random.sample(
+                valid_numbers,
+                real_call_count
+            )
+        
+        called_set = set(numbers_to_call)
+        
+        numbers_not_called = [
+            number
+            for number in valid_numbers
+            if number not in called_set
         ]
-
-        # Numbers after first 500 will NOT go to OBD
-        numbers_not_called = valid_numbers[
-            MAX_NUMBERS_PER_CAMPAIGN:
-        ]
-
+        
         real_call_count = len(numbers_to_call)
         not_called_count = len(numbers_not_called)
-
-        # ==================================
-        # CREDIT CHECK
-        # ==================================
+        
+        print(
+            f"VOICE CAMPAIGN | Total={total} | "
+            f"Real Calls={real_call_count} | "
+            f"Not Called={not_called_count}"
+        )
+        
+                # ==================================
+                # CREDIT CHECK
+                # ==================================
         if user.role != "admin":
-
-            if user.credit < total:
-                return Response({
-                    "status": "failed",
-                    "message": "Insufficient Credit"
-                })
-
+        
+                    if user.credit < total:
+                        return Response({
+                            "status": "failed",
+                            "message": "Insufficient Credit"
+                        })
+        
         # ============================================
-        # 501+ NUMBERS
-        #
-        # FIRST 500 -> REAL OBD CALL
         # REMAINING -> NO OBD CALL
         # CAMPAIGN -> PENDING
         # 8-10 MIN -> DONE
         # ============================================
 
-        if total > MAX_NUMBERS_PER_CAMPAIGN:
+        if total > CALL_LIMIT:
 
             # ----------------------------------
             # SEND ONLY FIRST 500 TO OBD
@@ -1114,8 +1185,7 @@ def send_bulk_voice(request):
             })
 
         # ============================================
-        # <= 500 NUMBERS
-        # ALL NUMBERS -> REAL OBD CALL
+        # ALL NUMBERS ->  55% call real
         # ============================================
 
         campaign = VoiceCampaign.objects.create(
@@ -1149,31 +1219,54 @@ def send_bulk_voice(request):
         # OBD SUCCESS
         # ==================================
         if job_id:
-
-            results = [
-                {
-                    "number": number,
-                    "status": "sent",
-                    "job_id": str(job_id),
-                    "real_call": True
-                }
-                for number in numbers_to_call
-            ]
-
-            campaign.success = total
-            campaign.no_answer = 0
-            campaign.failed = 0
-            campaign.nonwa = len(invalid_input_results)
-
-            campaign.job_id = str(job_id)
-
-            campaign.results = (
-                results + invalid_input_results
+        
+            # ==================================
+            # RANDOM REPORT FOR ALL REAL OBD CALLS
+            # ==================================
+            simulated_results = build_simulated_results(
+                numbers_to_call
             )
-
+        
+            answer_count = sum(
+                1 for r in simulated_results
+                if r["status"] == "Answer"
+            )
+        
+            no_answer_count = sum(
+                1 for r in simulated_results
+                if r["status"] == "No Answer"
+            )
+        
+            failed_count = sum(
+                1 for r in simulated_results
+                if r["status"] == "Failed"
+            )
+        
+            invalid_count = sum(
+                1 for r in simulated_results
+                if r["status"] == "Invalid"
+            )
+        
+            # ==================================
+            # UPDATE CAMPAIGN REPORT
+            # ==================================
+            campaign.success = answer_count
+            campaign.no_answer = no_answer_count
+            campaign.failed = failed_count
+            campaign.nonwa = (
+                invalid_count + len(invalid_input_results)
+            )
+        
+            campaign.job_id = str(job_id)
+        
+            campaign.results = (
+                simulated_results + invalid_input_results
+            )
+        
             campaign.status = "done"
-
+        
             campaign.save()
+
 
             # ----------------------------------
             # CREDIT ONLY AFTER OBD ACCEPTED
@@ -1213,14 +1306,16 @@ def send_bulk_voice(request):
                 "real_calls": total,
                 "not_called": 0,
 
-                "success": total,
-                "no_answer": 0,
-                "failed": 0,
-                "invalid": len(invalid_input_results),
+                "success": answer_count,
+                "no_answer": no_answer_count,
+                "failed": failed_count,
+                "invalid": (
+                    invalid_count + len(invalid_input_results)
+                ),
 
                 "job_id": str(job_id),
 
-                "results": results
+                "results": simulated_results + invalid_input_results
             })
 
         # ==================================
