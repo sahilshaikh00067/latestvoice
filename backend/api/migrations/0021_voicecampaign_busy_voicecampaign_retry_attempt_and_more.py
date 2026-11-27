@@ -10,19 +10,19 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AddField(
-            model_name='voicecampaign',
-            name='busy',
-            field=models.IntegerField(default=0),
-        ),
-        migrations.AddField(
-            model_name='voicecampaign',
-            name='retry_attempt',
-            field=models.IntegerField(default=0),
-        ),
-        migrations.AddField(
-            model_name='voicecampaign',
-            name='retry_duration',
-            field=models.IntegerField(default=0),
-        ),
+migrations.AddField(
+    model_name='voicecampaign',
+    name='busy',
+    field=models.IntegerField(default=0),
+),
+migrations.AddField(
+    model_name='voicecampaign',
+    name='retry_attempt',
+    field=models.IntegerField(default=0),
+),
+migrations.AddField(
+    model_name='voicecampaign',
+    name='retry_duration',
+    field=models.IntegerField(default=0),
+),
     ]
