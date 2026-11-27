@@ -28,7 +28,7 @@ const AddUser = () => {
 
   const [submitting, setSubmitting] = useState(false);
 
-  // ── PREMIUM POPUP (replaces alert()) ──
+  // ──---------- PREMIUM POPUP (replaces alert()) ──-----------
   const [popup, setPopup] = useState(false);
   const [popupType, setPopupType] = useState("success");
   const [popupMsg, setPopupMsg] = useState("");

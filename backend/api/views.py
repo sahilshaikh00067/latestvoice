@@ -233,9 +233,9 @@ def complete_campaign_later(campaign_id, delay_seconds):
                     ]
                 )
 
-                # ==========================================
+                # ========================================
                 # REFUND NON-ANSWER / FAILED / INVALID
-                # ==========================================
+                # ========================================
                 if campaign.user.role != "admin":
 
                     refund_count = (
