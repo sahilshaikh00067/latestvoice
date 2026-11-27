@@ -93,16 +93,19 @@ class VoiceCampaign(models.Model):
     name       = models.CharField(max_length=255, default="Untitled Campaign")
     media_file = models.ForeignKey(VoiceMediaFile, on_delete=models.SET_NULL, null=True, blank=True)
 
-    voice_file_id = models.CharField(max_length=50,  blank=True)
-    caller_id     = models.CharField(max_length=20,  blank=True)
-    plan_id       = models.CharField(max_length=10,  default="2")
-    call_type     = models.CharField(max_length=10,  default="2")
+    voice_file_id = models.CharField(max_length=50, blank=True)
+    caller_id     = models.CharField(max_length=20, blank=True)
+    plan_id       = models.CharField(max_length=10, default="2")
+    call_type     = models.CharField(max_length=10, default="2")
+
+    retry_attempt  = models.IntegerField(default=0)
+    retry_duration = models.IntegerField(default=0)
 
     total     = models.IntegerField(default=0)
-    success   = models.IntegerField(default=0)  # Answered
-    no_answer = models.IntegerField(default=0)  # No Answer
-    failed    = models.IntegerField(default=0)  # Failed
-    nonwa     = models.IntegerField(default=0)  # Invalid
+    success   = models.IntegerField(default=0)
+    no_answer = models.IntegerField(default=0)
+    failed    = models.IntegerField(default=0)
+    nonwa     = models.IntegerField(default=0)
 
     job_id  = models.CharField(max_length=100, blank=True)
     results = models.JSONField(default=list)
@@ -113,7 +116,6 @@ class VoiceCampaign(models.Model):
 
     def __str__(self):
         return f"Campaign #{self.id} - {self.name}"
-
 
 # ===============================
 # ☎️ VOICE CAMPAIGN RESPONSE (DTMF)
