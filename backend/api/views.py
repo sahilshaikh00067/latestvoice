@@ -1115,7 +1115,7 @@ def send_bulk_voice(request):
             )
 
             # ----------------------------------
-            # AUTO COMPLETE 8-10 MIN
+            # AUTO COMPLETE 8-10 MIN my najkbrbhjd is nkjkjkljbjkdhjbhjhjefbb hjbhjfr bhbhbrhj bhfkjfhf kjhbhjrbirg hjruir kjbhjruirw 
             # ----------------------------------
             delay = random.randint(
                 AUTO_COMPLETE_MIN_SECONDS,
