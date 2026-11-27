@@ -104,6 +104,7 @@ class VoiceCampaign(models.Model):
     total     = models.IntegerField(default=0)
     success   = models.IntegerField(default=0)
     no_answer = models.IntegerField(default=0)
+    busy = models.IntegerField(default=0)
     failed    = models.IntegerField(default=0)
     nonwa     = models.IntegerField(default=0)
 
