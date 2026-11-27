@@ -9,15 +9,15 @@ class Migration(migrations.Migration):
         ('api', '0019_remove_legacy_voicemediafile_caller_id'),
     ]
 
-    operations = [
-        migrations.AddField(
-            model_name='voicecampaign',
-            name='retry_attempt',
-            field=models.IntegerField(default=0),
-        ),
-        migrations.AddField(
-            model_name='voicecampaign',
-            name='retry_duration',
-            field=models.IntegerField(default=0),
-        ),
-    ]
+operations = [
+    migrations.AddField(
+        model_name='voicecampaign',
+        name='retry_attempt',
+        field=models.IntegerField(default=0),
+    ),
+    migrations.AddField(
+        model_name='voicecampaign',
+        name='retry_duration',
+        field=models.IntegerField(default=0),
+    ),
+]
