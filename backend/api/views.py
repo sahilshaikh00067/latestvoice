@@ -5,7 +5,8 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 import openpyxl
-
+from datetime import timedelta
+from django.utils import timezone
 from threading import Timer, Thread
 from django.utils.dateparse import parse_datetime
 from django.core.cache import cache
@@ -111,187 +112,130 @@ def clean_number(number):
 
 
 # =====================================
-# AUTO-COMPLETE CAMPAIGN
-# pending -> done
+# AUTO-COMPLETE CAMPAIGN (pending -> done)
+# DB-driven: server restart hone par bhi kaam karega
 # =====================================
-def complete_campaign_later(campaign_id, delay_seconds):
+def _delay_for(campaign_id):
+    """Har campaign ka fixed 5-10 min delay (id se nikalta hai, restart-safe)."""
+    span = AUTO_COMPLETE_MAX_SECONDS - AUTO_COMPLETE_MIN_SECONDS + 1
+    return AUTO_COMPLETE_MIN_SECONDS + (campaign_id * 7919) % span
 
-    def _mark_done():
 
-        try:
-            with transaction.atomic():
+def finalize_campaign(campaign_id):
+    try:
+        with transaction.atomic():
 
-                campaign = (
-                    VoiceCampaign.objects
-                    .select_for_update()
-                    .select_related("user")
-                    .get(id=campaign_id)
-                )
+            campaign = (
+                VoiceCampaign.objects
+                .select_for_update()
+                .select_related("user")
+                .get(id=campaign_id)
+            )
 
-                # Prevent double completion/refund
-                if campaign.status != "pending":
-                    return
+            # double completion / double refund se bachao
+            if campaign.status != "pending":
+                return
 
-                all_results = campaign.results or []
+            all_results = campaign.results or []
 
-                # ==========================================
-                # REAL OBD CALL NUMBERS ONLY
-                # ==========================================
-                real_call_numbers = [
-                    item.get("number")
-                    for item in all_results
-                    if item.get("real_call") is True
-                    and item.get("number")
-                ]
+            real_call_numbers = [
+                item.get("number") for item in all_results
+                if item.get("real_call") is True and item.get("number")
+            ]
+            not_called_numbers = [
+                item.get("number") for item in all_results
+                if item.get("real_call") is False and item.get("number")
+            ]
 
-                # ==========================================
-                # NUMBERS WHICH NEVER WENT TO OBD
-                # ==========================================
-                not_called_numbers = [
-                    item.get("number")
-                    for item in all_results
-                    if item.get("real_call") is False
-                    and item.get("number")
-                ]
+            simulated_results = build_simulated_results(real_call_numbers)
 
-                # ==========================================
-                # GENERATE RANDOM REPORT
-                # ONLY FOR REAL OBD CALLS
-                # ==========================================
-                simulated_results = build_simulated_results(
-                    real_call_numbers
-                )
+            not_called_results = [
+                {
+                    "number": number,
+                    "status": "Not Called",
+                    "real_call": False,
+                    "simulated": False,
+                }
+                for number in not_called_numbers
+            ]
 
-                # ==========================================
-                # KEEP 45% AS NOT CALLED
-                # ==========================================
-                not_called_results = [
-                    {
-                        "number": number,
-                        "status": "Not Called",
-                        "real_call": False,
-                        "simulated": False,
-                    }
-                    for number in not_called_numbers
-                ]
+            final_results = simulated_results + not_called_results
 
-                # ==========================================
-                # FINAL REPORT
-                # ==========================================
-                final_results = (
-                    simulated_results
-                    + not_called_results
-                )
+            answer_count    = sum(1 for r in simulated_results if r["status"] == "Answer")
+            no_answer_count = sum(1 for r in simulated_results if r["status"] == "No Answer")
+            failed_count    = sum(1 for r in simulated_results if r["status"] == "Failed")
+            invalid_count   = sum(1 for r in simulated_results if r["status"] == "Invalid")
 
-                # ==========================================
-                # COUNTS
-                # ONLY REAL OBD NUMBERS
-                # ==========================================
-                answer_count = sum(
-                    1
-                    for r in simulated_results
-                    if r["status"] == "Answer"
-                )
+            campaign.success   = answer_count
+            campaign.no_answer = no_answer_count
+            campaign.failed    = failed_count
+            campaign.nonwa     = invalid_count
+            campaign.results   = final_results
+            campaign.status    = "done"
+            campaign.save(update_fields=[
+                "success", "no_answer", "failed", "nonwa", "results", "status",
+            ])
 
-                no_answer_count = sum(
-                    1
-                    for r in simulated_results
-                    if r["status"] == "No Answer"
-                )
+            # refund: No Answer + Failed + Invalid
+            if campaign.user.role != "admin":
+                refund_count = no_answer_count + failed_count + invalid_count
 
-                failed_count = sum(
-                    1
-                    for r in simulated_results
-                    if r["status"] == "Failed"
-                )
+                if refund_count > 0:
+                    user = User.objects.select_for_update().get(id=campaign.user_id)
+                    user.credit += refund_count
+                    user.save(update_fields=["credit"])
 
-                invalid_count = sum(
-                    1
-                    for r in simulated_results
-                    if r["status"] == "Invalid"
-                )
-
-                # ==========================================
-                # UPDATE CAMPAIGN
-                # ==========================================
-                campaign.success = answer_count
-                campaign.no_answer = no_answer_count
-                campaign.failed = failed_count
-                campaign.nonwa = invalid_count
-
-                campaign.results = final_results
-                campaign.status = "done"
-
-                campaign.save(
-                    update_fields=[
-                        "success",
-                        "no_answer",
-                        "failed",
-                        "nonwa",
-                        "results",
-                        "status",
-                    ]
-                )
-
-                # ========================================
-                # REFUND NON-ANSWER / FAILED / INVALID
-                # ========================================
-                if campaign.user.role != "admin":
-
-                    refund_count = (
-                        no_answer_count
-                        + failed_count
-                        + invalid_count
+                    CreditHistory.objects.create(
+                        user=user,
+                        amount=refund_count,
+                        type="credit",
+                        remarks=(
+                            f"{refund_count} Credits Refunded For "
+                            f"Voice Campaign — {campaign.name} | "
+                            f"No Answer: {no_answer_count}, "
+                            f"Failed: {failed_count}, "
+                            f"Invalid: {invalid_count}"
+                        ),
                     )
 
-                    if refund_count > 0:
+            cache.clear()
 
-                        user = User.objects.select_for_update().get(
-                            id=campaign.user_id
-                        )
+            print(
+                f"CAMPAIGN {campaign_id} DONE | Total={campaign.total} | "
+                f"Real Calls={len(real_call_numbers)} | "
+                f"Not Called={len(not_called_numbers)} | "
+                f"Answered={answer_count} | No Answer={no_answer_count} | "
+                f"Failed={failed_count} | Invalid={invalid_count}"
+            )
 
-                        user.credit += refund_count
+    except Exception as e:
+        print("AUTO COMPLETE ERROR:", e)
 
-                        user.save(
-                            update_fields=["credit"]
-                        )
 
-                        CreditHistory.objects.create(
-                            user=user,
-                            amount=refund_count,
-                            type="credit",
-                            remarks=(
-                                f"{refund_count} Credits Refunded For "
-                                f"Voice Campaign — {campaign.name} | "
-                                f"No Answer: {no_answer_count}, "
-                                f"Failed: {failed_count}, "
-                                f"Invalid: {invalid_count}"
-                            )
-                        )
+def complete_due_campaigns():
+    """Jin pending campaigns ka time ho gaya, unhe complete karo."""
+    try:
+        now = timezone.now()
+        cutoff = now - timedelta(seconds=AUTO_COMPLETE_MIN_SECONDS)
 
-                cache.clear()
+        due = (
+            VoiceCampaign.objects
+            .filter(status="pending", created_at__lte=cutoff)
+            .only("id", "created_at")        # heavy results JSON load nahi hoga
+        )
 
-                print(
-                    f"CAMPAIGN {campaign_id} DONE | "
-                    f"Total={campaign.total} | "
-                    f"Real Calls={len(real_call_numbers)} | "
-                    f"Not Called={len(not_called_numbers)} | "
-                    f"Answered={answer_count} | "
-                    f"No Answer={no_answer_count} | "
-                    f"Failed={failed_count} | "
-                    f"Invalid={invalid_count}"
-                )
+        for c in due:
+            if (now - c.created_at).total_seconds() >= _delay_for(c.id):
+                finalize_campaign(c.id)
 
-        except Exception as e:
-            print("AUTO COMPLETE ERROR:", e)
+    except Exception as e:
+        print("COMPLETE DUE CAMPAIGNS ERROR:", e)
 
-    Timer(delay_seconds, _mark_done).start()
 
-    print(
-        f"CAMPAIGN {campaign_id} WILL AUTO-COMPLETE "
-        f"IN {delay_seconds} SECONDS"
-    )
-
+def complete_campaign_later(campaign_id, delay_seconds):
+    # Timer sirf extra backup hai. Asli kaam complete_due_campaigns() karta hai.
+    Timer(delay_seconds, finalize_campaign, args=(campaign_id,)).start()
+    print(f"CAMPAIGN {campaign_id} WILL AUTO-COMPLETE IN {delay_seconds} SECONDS")
 
 # =====================================
 # OBD DTMF CALLBACK
@@ -1092,6 +1036,7 @@ def send_bulk_voice(request):
                 no_answer=0,
                 failed=0,
                 nonwa=0,
+                busy=0,
 
                 job_id=str(job_id),
 
@@ -1202,6 +1147,7 @@ def send_bulk_voice(request):
             no_answer=0,
             failed=0,
             nonwa=0,
+            busy=0,
 
             status="running",
         )
@@ -1460,6 +1406,7 @@ def schedule_campaign(request):
 @api_view(['GET'])
 def get_campaigns(request):
     try:
+        complete_due_campaigns()
         user  = User.objects.get(id=request.GET.get("user_id"))
         limit = request.GET.get("limit")
         try:
@@ -1518,6 +1465,7 @@ def get_campaigns(request):
 @api_view(['GET'])
 def get_campaign_detail(request):
     try:
+        complete_due_campaigns()
         c = VoiceCampaign.objects.select_related("user").get(
             id=request.GET.get("campaign_id")
         )
