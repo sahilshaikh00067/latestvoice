@@ -11,6 +11,10 @@ from threading import Timer, Thread
 from django.utils.dateparse import parse_datetime
 from django.core.cache import cache
 from django.db import transaction
+from zoneinfo import ZoneInfo
+from django.conf import settings
+
+IST = ZoneInfo("Asia/Kolkata")
 
 from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import MultiPartParser, JSONParser
@@ -315,7 +319,7 @@ def make_bulk_obd_call(numbers, voice_file, retry_attempt="0", retry_duration="0
         "msisdn"        : numbers,
     }
     try:
-        response = SESSION.post(OBD_API_URL, json=payload, verify=False, timeout=30)
+        response = SESSION.post(OBD_API_URL, json=payload, verify=False, timeout=60)
         result   = response.json()
         print(f"=== OBD BULK CALL === numbers={len(numbers)} response={result}")
 

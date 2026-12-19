@@ -221,12 +221,10 @@ if (data.status === "done") {
 
   showPopup(
     "success",
-    "Campaign Send Successfully",
-
+    "Campaign Sent! 🚀",
+    "Your campaign has been submitted and is being processed.",
     [
-
       ["Total Numbers", data.total],
-      
       ["Status", "Pending"],
     ]
   );
