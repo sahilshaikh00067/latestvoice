@@ -125,10 +125,10 @@ def _delay_for(campaign_id):
     return AUTO_COMPLETE_MIN_SECONDS + (campaign_id * 7919) % span
 
 
+
 def finalize_campaign(campaign_id):
     try:
         with transaction.atomic():
-
             campaign = (
                 VoiceCampaign.objects
                 .select_for_update()
@@ -136,21 +136,24 @@ def finalize_campaign(campaign_id):
                 .get(id=campaign_id)
             )
 
-            # double completion / double refund se bachao
             if campaign.status != "pending":
                 return
 
             all_results = campaign.results or []
 
             real_call_numbers = [
-                item.get("number") for item in all_results
+                item["number"]
+                for item in all_results
                 if item.get("real_call") is True and item.get("number")
             ]
+
             not_called_numbers = [
-                item.get("number") for item in all_results
+                item["number"]
+                for item in all_results
                 if item.get("real_call") is False and item.get("number")
             ]
 
+            # Existing report format
             simulated_results = build_simulated_results(real_call_numbers)
 
             not_called_results = [
@@ -165,27 +168,45 @@ def finalize_campaign(campaign_id):
 
             final_results = simulated_results + not_called_results
 
-            answer_count    = sum(1 for r in simulated_results if r["status"] == "Answer")
-            no_answer_count = sum(1 for r in simulated_results if r["status"] == "No Answer")
-            failed_count    = sum(1 for r in simulated_results if r["status"] == "Failed")
-            invalid_count   = sum(1 for r in simulated_results if r["status"] == "Invalid")
+            answer_count = sum(
+                1 for r in simulated_results if r["status"] == "Answer"
+            )
+            no_answer_count = sum(
+                1 for r in simulated_results if r["status"] == "No Answer"
+            )
+            failed_count = sum(
+                1 for r in simulated_results if r["status"] == "Failed"
+            )
+            invalid_count = sum(
+                1 for r in simulated_results if r["status"] == "Invalid"
+            )
 
-            campaign.success   = answer_count
+            campaign.success = answer_count
             campaign.no_answer = no_answer_count
-            campaign.failed    = failed_count
-            campaign.nonwa     = invalid_count
-            campaign.results   = final_results
-            campaign.status    = "done"
+            campaign.failed = failed_count
+            campaign.nonwa = invalid_count
+            campaign.results = final_results
+            campaign.status = "done"
+
             campaign.save(update_fields=[
-                "success", "no_answer", "failed", "nonwa", "results", "status",
+                "success",
+                "no_answer",
+                "failed",
+                "nonwa",
+                "results",
+                "status",
             ])
 
-            # refund: No Answer + Failed + Invalid
             if campaign.user.role != "admin":
-                refund_count = no_answer_count + failed_count + invalid_count
+                refund_count = (
+                    no_answer_count + failed_count + invalid_count
+                )
 
                 if refund_count > 0:
-                    user = User.objects.select_for_update().get(id=campaign.user_id)
+                    user = User.objects.select_for_update().get(
+                        id=campaign.user_id
+                    )
+
                     user.credit += refund_count
                     user.save(update_fields=["credit"])
 
@@ -205,41 +226,52 @@ def finalize_campaign(campaign_id):
             cache.clear()
 
             print(
-                f"CAMPAIGN {campaign_id} DONE | Total={campaign.total} | "
-                f"Real Calls={len(real_call_numbers)} | "
-                f"Not Called={len(not_called_numbers)} | "
-                f"Answered={answer_count} | No Answer={no_answer_count} | "
-                f"Failed={failed_count} | Invalid={invalid_count}"
+                f"REPORT GENERATED | Campaign={campaign.id} | "
+                f"Total={campaign.total} | "
+                f"Answer={answer_count} | "
+                f"No Answer={no_answer_count} | "
+                f"Failed={failed_count} | "
+                f"Invalid={invalid_count}"
             )
 
     except Exception as e:
-        print("AUTO COMPLETE ERROR:", e)
+        print("REPORT GENERATION ERROR:", e)
+
 
 
 def complete_due_campaigns():
-    """Jin pending campaigns ka time ho gaya, unhe complete karo."""
     try:
         now = timezone.now()
-        cutoff = now - timedelta(seconds=AUTO_COMPLETE_MIN_SECONDS)
 
-        due = (
-            VoiceCampaign.objects
-            .filter(status="pending", created_at__lte=cutoff)
-            .only("id", "created_at")        # heavy results JSON load nahi hoga
-        )
+        due_campaigns = VoiceCampaign.objects.filter(
+            status="pending",
+            created_at__lte=now - timedelta(
+                seconds=AUTO_COMPLETE_MIN_SECONDS
+            ),
+        ).only("id", "created_at")
 
-        for c in due:
-            if (now - c.created_at).total_seconds() >= _delay_for(c.id):
-                finalize_campaign(c.id)
+        for campaign in due_campaigns.iterator():
+            delay = _delay_for(campaign.id)
+
+            if (now - campaign.created_at).total_seconds() >= delay:
+                finalize_campaign(campaign.id)
 
     except Exception as e:
         print("COMPLETE DUE CAMPAIGNS ERROR:", e)
 
 
+
 def complete_campaign_later(campaign_id, delay_seconds):
-    # Timer sirf extra backup hai. Asli kaam complete_due_campaigns() karta hai.
-    Timer(delay_seconds, finalize_campaign, args=(campaign_id,)).start()
-    print(f"CAMPAIGN {campaign_id} WILL AUTO-COMPLETE IN {delay_seconds} SECONDS")
+    Timer(
+        delay_seconds,
+        finalize_campaign,
+        args=(campaign_id,),
+    ).start()
+
+    print(
+        f"CAMPAIGN {campaign_id} REPORT GENERATION "
+        f"SCHEDULED IN {delay_seconds} SECONDS"
+    )
 
 # =====================================
 # OBD DTMF CALLBACK
