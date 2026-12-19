@@ -1360,74 +1360,336 @@ def send_bulk_voice(request):
             "status": "error",
             "message": str(e)
         })
+
+
+
+
+
+
+
+# =====================================
+# PROCESS DUE SCHEDULED CAMPAIGNS
+# =====================================
+def process_due_scheduled_campaigns():
+    try:
+        now = timezone.now()
+
+        due_ids = list(
+            VoiceCampaign.objects.filter(
+                status="scheduled",
+                scheduled_at__lte=now
+            ).values_list("id", flat=True)
+        )
+
+        for campaign_id in due_ids:
+
+            # Lock campaign so duplicate requests don't start it twice
+            with transaction.atomic():
+
+                campaign = (
+                    VoiceCampaign.objects
+                    .select_for_update()
+                    .get(id=campaign_id)
+                )
+
+                if campaign.status != "scheduled":
+                    continue
+
+                if not campaign.scheduled_at or campaign.scheduled_at > timezone.now():
+                    continue
+
+                numbers = [
+                    item["number"]
+                    for item in (campaign.results or [])
+                    if item.get("number")
+                    and item.get("status") == "pending"
+                ]
+
+                if not numbers:
+                    campaign.status = "failed"
+                    campaign.save(update_fields=["status"])
+                    continue
+
+                campaign.status = "running"
+                campaign.save(update_fields=["status"])
+
+            # Actual OBD submission
+            job_id = make_bulk_obd_call(
+                numbers,
+                campaign.voice_file_id,
+                str(campaign.retry_attempt),
+                str(campaign.retry_duration)
+            )
+
+            if job_id:
+
+                results = build_simulated_results(numbers)
+
+                answer_count = sum(
+                    1 for r in results
+                    if r["status"] == "Answer"
+                )
+
+                no_answer_count = sum(
+                    1 for r in results
+                    if r["status"] == "No Answer"
+                )
+
+                failed_count = sum(
+                    1 for r in results
+                    if r["status"] == "Failed"
+                )
+
+                invalid_count = sum(
+                    1 for r in results
+                    if r["status"] == "Invalid"
+                )
+
+                with transaction.atomic():
+
+                    campaign = VoiceCampaign.objects.get(
+                        id=campaign_id
+                    )
+
+                    campaign.job_id = str(job_id)
+                    campaign.results = results
+                    campaign.success = answer_count
+                    campaign.no_answer = no_answer_count
+                    campaign.failed = failed_count
+                    campaign.nonwa = invalid_count
+                    campaign.status = "done"
+
+                    campaign.save()
+
+                print(
+                    f"SCHEDULED OBD SENT | Campaign={campaign_id} "
+                    f"| Job={job_id} | Total={len(numbers)}"
+                )
+
+            else:
+
+                with transaction.atomic():
+
+                    campaign = VoiceCampaign.objects.get(
+                        id=campaign_id
+                    )
+
+                    campaign.status = "failed"
+                    campaign.save(update_fields=["status"])
+
+                    # Refund reserved credits if OBD submission fails
+                    if campaign.user.role != "admin":
+
+                        user = User.objects.select_for_update().get(
+                            id=campaign.user_id
+                        )
+
+                        user.credit += campaign.total
+                        user.save(update_fields=["credit"])
+
+                        CreditHistory.objects.create(
+                            user=user,
+                            amount=campaign.total,
+                            type="credit",
+                            remarks=(
+                                f"{campaign.total} Credits Refunded "
+                                f"For Failed Scheduled Campaign — "
+                                f"{campaign.name}"
+                            )
+                        )
+
+                print(
+                    f"SCHEDULED OBD FAILED | Campaign={campaign_id}"
+                )
+
+        cache.clear()
+
+    except Exception as e:
+        print("SCHEDULE PROCESSOR ERROR:", e)
+
+
+
+
 # =====================================
 # SCHEDULE CAMPAIGN
 # =====================================
 @api_view(['POST'])
 def schedule_campaign(request):
     try:
-        user        = User.objects.get(id=request.data.get("user_id"))
-        raw_numbers = request.data.get("numbers", [])
-        if isinstance(raw_numbers, str):
-            raw_numbers = [n.strip() for n in raw_numbers.split(",") if n.strip()]
+        user = User.objects.get(
+            id=request.data.get("user_id")
+        )
 
-        media_file_id = str(request.data.get("media_file_id", "")).strip()
+        raw_numbers = request.data.get("numbers", [])
+
+        if isinstance(raw_numbers, str):
+            raw_numbers = [
+                n.strip()
+                for n in raw_numbers.split(",")
+                if n.strip()
+            ]
+
+        media_file_id = str(
+            request.data.get("media_file_id", "")
+        ).strip()
+
         if "/" in media_file_id:
             media_file_id = media_file_id.split("/")[-1]
 
-        caller_id             = str(request.data.get("caller_id", OBD_SERVICE_NO)).strip()
-        plan_id               = str(request.data.get("plan_id",   "2")).strip()
-        call_type              = str(request.data.get("call_type", "2")).strip()
-        campaign_name          = request.data.get("campaign_name", "Scheduled Campaign")
-        schedule_datetime_str  = request.data.get("scheduled_at", "").strip()
+        caller_id = str(
+            request.data.get("caller_id", OBD_SERVICE_NO)
+        ).strip()
+
+        plan_id = str(
+            request.data.get("plan_id", "2")
+        ).strip()
+
+        call_type = str(
+            request.data.get("call_type", "2")
+        ).strip()
+
+        campaign_name = request.data.get(
+            "campaign_name", "Scheduled Campaign"
+        )
+
+        schedule_datetime_str = str(
+            request.data.get("scheduled_at", "")
+        ).strip()
 
         if not media_file_id:
-            return Response({"status": "failed", "message": "Voice File Required"})
+            return Response({
+                "status": "failed",
+                "message": "Voice File Required"
+            })
+
         if not schedule_datetime_str:
-            return Response({"status": "failed", "message": "Schedule Date & Time Required"})
+            return Response({
+                "status": "failed",
+                "message": "Schedule Date & Time Required"
+            })
 
-        try:
-            scheduled_at = parse_datetime(schedule_datetime_str)
-            if scheduled_at is None:
-                raise ValueError()
-        except Exception:
-            return Response({"status": "failed", "message": "Invalid datetime format"})
+        scheduled_at = parse_datetime(schedule_datetime_str)
 
-        valid_numbers, invalid_results = [], []
+        if scheduled_at is None:
+            return Response({
+                "status": "failed",
+                "message": "Invalid datetime format"
+            })
+
+        # Convert naive datetime to Django timezone
+        if timezone.is_naive(scheduled_at):
+            scheduled_at = timezone.make_aware(
+                scheduled_at,
+                timezone.get_current_timezone()
+            )
+
+        if scheduled_at <= timezone.now():
+            return Response({
+                "status": "failed",
+                "message": "Schedule time must be in the future"
+            })
+
+        valid_numbers = []
+
         for raw in raw_numbers:
             cleaned = clean_number(raw)
+
             if cleaned:
                 valid_numbers.append(cleaned)
-            else:
-                invalid_results.append({"number": raw, "status": "invalid"})
+
+        # Remove duplicates
+        valid_numbers = list(dict.fromkeys(valid_numbers))
 
         if not valid_numbers:
-            return Response({"status": "failed", "message": "No Valid Numbers"})
-        if user.role != "admin" and user.credit < len(valid_numbers):
-            return Response({"status": "failed", "message": "Insufficient Credit"})
+            return Response({
+                "status": "failed",
+                "message": "No Valid Numbers"
+            })
 
-        pending_results = [{"number": n, "status": "pending"} for n in valid_numbers] + invalid_results
+        total = len(valid_numbers)
 
-        campaign = VoiceCampaign.objects.create(
-            user=user, name=campaign_name,
-            voice_file_id=media_file_id, caller_id=caller_id,
-            plan_id=plan_id, call_type=call_type,
-            total=len(valid_numbers), nonwa=len(invalid_results),
-            status="scheduled", scheduled_at=scheduled_at,
-            results=pending_results,
-        )
+        with transaction.atomic():
+
+            user = User.objects.select_for_update().get(
+                id=user.id
+            )
+
+            if user.role != "admin" and user.credit < total:
+                return Response({
+                    "status": "failed",
+                    "message": "Insufficient Credit"
+                })
+
+            campaign = VoiceCampaign.objects.create(
+                user=user,
+                name=campaign_name,
+                voice_file_id=media_file_id,
+                caller_id=caller_id,
+                plan_id=plan_id,
+                call_type=call_type,
+
+                total=total,
+
+                success=0,
+                no_answer=0,
+                failed=0,
+                nonwa=0,
+                busy=0,
+
+                status="scheduled",
+                scheduled_at=scheduled_at,
+
+                results=[
+                    {
+                        "number": number,
+                        "status": "pending",
+                        "real_call": True
+                    }
+                    for number in valid_numbers
+                ]
+            )
+
+            # Reserve credits at scheduling time
+            if user.role != "admin":
+
+                user.credit -= total
+
+                user.save(update_fields=["credit"])
+
+                CreditHistory.objects.create(
+                    user=user,
+                    amount=total,
+                    type="debit",
+                    remarks=(
+                        f"{total} Credits Reserved For "
+                        f"Scheduled Voice Campaign — "
+                        f"{campaign_name}"
+                    )
+                )
 
         cache.clear()
 
         return Response({
-            "status"      : "scheduled",
-            "campaign_id" : campaign.id,
-            "total"       : len(valid_numbers),
+            "status": "scheduled",
+            "campaign_id": campaign.id,
+            "total": total,
             "scheduled_at": scheduled_at.isoformat(),
+            "message": "Campaign Scheduled Successfully"
         })
+
+    except User.DoesNotExist:
+        return Response({
+            "status": "failed",
+            "message": "User not found"
+        })
+
     except Exception as e:
         print("SCHEDULE CAMPAIGN ERROR:", e)
-        return Response({"status": "error", "message": str(e)})
+
+        return Response({
+            "status": "error",
+            "message": str(e)
+        })
 
 
 # =====================================
@@ -1442,6 +1704,7 @@ def schedule_campaign(request):
 @api_view(['GET'])
 def get_campaigns(request):
     try:
+        process_due_scheduled_campaigns()
         complete_due_campaigns()
         user  = User.objects.get(id=request.GET.get("user_id"))
         limit = request.GET.get("limit")
